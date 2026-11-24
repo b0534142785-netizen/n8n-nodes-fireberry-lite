@@ -20,6 +20,10 @@ function fakeFireberry(_cred, options) {
 				{ fieldName: 'accountname', label: 'שם לקוח', systemFieldTypeId: 'a1e7ed6f-5083-477b-b44c-9943a6181359' },
 				{ fieldName: 'telephone1', label: 'טלפון', systemFieldTypeId: '3f62f67a-1cee-403a-bec6-aa02a9804edb' },
 				{ fieldName: 'statuscode', label: 'סטטוס', systemFieldTypeId: 'b4919f2e-2996-48e4-a03c-ba39fb64386c' },
+				{ fieldName: 'accountid', label: 'לקוח', systemFieldTypeId: 'a8fcdf65-91bc-46fd-82f6-1234758345a1', systemName: 'Account' },
+				{ fieldName: 'createdon', label: 'נוצר בתאריך', systemFieldTypeId: 'ce972d02-5013-46d4-9d1d-f09df1ac346a', systemName: 'Account' },
+				{ fieldName: 'pcftotal', label: 'סכום מחושב', systemFieldTypeId: '11111111-2222-3333-4444-555555555555', systemName: 'Account' },
+				{ fieldName: 'description', label: 'תיאור', systemFieldTypeId: 'ed2ad39d-32fc-4585-8f5b-2e93463f050a', systemName: 'Account' },
 			],
 		};
 	if (path.endsWith('/values')) return { success: true, data: { values: [{ name: 'פעיל', value: '1' }] } };
@@ -46,6 +50,11 @@ function fakeFireberry(_cred, options) {
 			isLastPage: start + n >= totalRecords,
 		};
 	}
+	if (path === '/api/record/note') return { success: true, data: { Record: { noteid: 'n1', ...options.body } } };
+	if (path.endsWith('/files')) {
+		if (!(options.body instanceof FormData) || !options.body.get('file')) throw new Error('הקובץ לא נשלח כטופס');
+		return { success: true };
+	}
 	if (options.method === 'POST' && path === '/api/record/1') return { success: true, data: { Record: { accountid: 'x', ...options.body } } };
 	if (options.method === 'PUT') return { success: true, data: { Record: options.body } };
 	throw new Error(`לא צפוי: ${path}`);
@@ -69,6 +78,12 @@ function makeContext(params, items) {
 		getNode: () => ({ name: 'פייערבערי' }),
 		addExecutionHints: () => {},
 	};
+}
+
+function withBinary(ctx) {
+	ctx.helpers.assertBinaryData = () => ({ fileName: 'a.pdf', mimeType: 'application/pdf' });
+	ctx.helpers.getBinaryDataBuffer = async () => Buffer.from('PDF');
+	return ctx;
 }
 
 const items = (n, fn) => Array.from({ length: n }, (_, i) => ({ json: fn(i) }));
@@ -125,6 +140,36 @@ async function scenario(title, fn, expected) {
 		node.execute.call(makeContext({ operation: 'create', objectType: '1', dataMode: 'json' }, items(30, (i) => ({ accountname: `${i}` })))), 1 + 30);
 	await scenario('אחר כך, עוד 30: בלי לנסות שוב', () =>
 		node.execute.call(makeContext({ operation: 'create', objectType: '1', dataMode: 'json' }, items(30, (i) => ({ accountname: `${i}` })))), 30);
+
+	await scenario('רשימות השדות: לכתיבה מוסתרים מזהה, תאריך יצירה ושדה מחושב', async () => {
+		const ctx = makeContext({ objectType: '1', fieldsUi }, []);
+		const all = (await node.methods.loadOptions.getFieldOptions.call(ctx)).map((o) => o.value);
+		const writable = (await node.methods.loadOptions.getWritableFieldOptions.call(ctx)).map((o) => o.value);
+		assert.ok(all.includes('accountid|lookup') && all.includes('pcftotal|computed') && all.includes('createdon|datetime'));
+		assert.ok(!writable.some((v) => /^(accountid|createdon|pcftotal)\|/.test(v)), writable.join());
+		assert.ok(writable.includes('description|html'));
+	}, 0);
+
+	await scenario('מצב JSON: שדות שפייערבערי ממלאים לבד לא נשלחים', async () => {
+		const [out] = await node.execute.call(makeContext({ operation: 'create', objectType: '1', dataMode: 'json' }, [
+			{ json: { _id: 'x', accountname: 'דני', createdon: '2026-01-01', ownerid: '3b6b3b37-41fa-413e-bb42-f802128cc092', owneridname: 'משה', statuscode: '1', statuscodename: 'פעיל' } },
+		]));
+		const sent = out[0].json;
+		assert.deepStrictEqual(Object.keys(sent).filter((k) => k !== 'accountid').sort(), ['accountname', 'ownerid', 'statuscode']);
+	}, 1);
+
+	await scenario('מחיקת חשבונית: נעצר בלי לשלוח קריאה', async () => {
+		await assert.rejects(() => node.execute.call(makeContext({ operation: 'delete', objectType: '81', recordId: 'a' }, items(1, () => ({})))), /לא מאפשרים למחוק/);
+	}, 0);
+
+	await scenario('הוספת הערה לרשומה', async () => {
+		const [out] = await node.execute.call(makeContext({ operation: 'createNote', objectType: '1', recordId: 'abc', noteText: '<b>שלום</b>' }, items(1, () => ({}))));
+		assert.strictEqual(out[0].json.objectid, 'abc');
+		assert.strictEqual(out[0].json.objecttypecode, 1);
+	}, 1);
+
+	await scenario('העלאת קובץ לרשומה', () =>
+		node.execute.call(withBinary(makeContext({ operation: 'uploadFile', objectType: '1', recordId: 'abc', binaryPropertyName: 'data' }, items(1, () => ({}))))), 1);
 
 	console.log('\nכל הבדיקות עברו');
 })().catch((e) => {

@@ -15,6 +15,8 @@ import {
 	QUERY_PAGE_SIZE,
 	batchAllowed,
 	chunk,
+	cleanBody,
+	notAllowedReason,
 	convertValue,
 	extractRecord,
 	extractRecords,
@@ -70,6 +72,8 @@ export class FireberryLite implements INodeType {
 				noDataExpression: true,
 				displayOptions: { show: { resource: ['record'] } },
 				options: [
+					{ name: 'הוספת הערה', value: 'createNote', description: 'הערה שמוצמדת לרשומה. קריאה אחת לכל הערה.', action: 'הוספת הערה לרשומה' },
+					{ name: 'העלאת קובץ', value: 'uploadFile', description: 'קובץ שמוצמד לרשומה. קריאה אחת לכל קובץ.', action: 'העלאת קובץ לרשומה' },
 					{ name: 'חיפוש', value: 'search', description: 'חיפוש רשומות. עד 500 רשומות בקריאה אחת.', action: 'חיפוש רשומות' },
 					{ name: 'יצירה', value: 'create', description: 'יצירת רשומות חדשות. עד 20 רשומות בקריאה אחת.', action: 'יצירת רשומה' },
 					{ name: 'יצירה או עדכון', value: 'upsert', description: 'מחפש לפי שדה (למשל טלפון). אם נמצא - מעדכן, אם לא - יוצר.', action: 'יצירה או עדכון של רשומה' },
@@ -96,7 +100,30 @@ export class FireberryLite implements INodeType {
 				required: true,
 				placeholder: 'למשל: 3b6b3b37-41fa-413e-bb42-f802128cc092',
 				description: 'המזהה (GUID) של הרשומה בפייערבערי',
-				displayOptions: { show: { operation: ['update', 'get', 'delete'] } },
+				displayOptions: { show: { operation: ['update', 'get', 'delete', 'createNote', 'uploadFile'] } },
+			},
+
+			// ---------------- Note ----------------
+			{
+				displayName: 'תוכן ההערה',
+				name: 'noteText',
+				type: 'string',
+				typeOptions: { rows: 4 },
+				default: '',
+				required: true,
+				description: 'אפשר גם עיצוב ב-HTML',
+				displayOptions: { show: { operation: ['createNote'] } },
+			},
+
+			// ---------------- File ----------------
+			{
+				displayName: 'שם השדה של הקובץ בקלט',
+				name: 'binaryPropertyName',
+				type: 'string',
+				default: 'data',
+				required: true,
+				description: 'בדרך כלל data. כדאי ששם הקובץ יהיה באותיות ובמספרים באנגלית, כי פייערבערי משבשים רווחים וסימנים.',
+				displayOptions: { show: { operation: ['uploadFile'] } },
 			},
 
 			// ---------------- Data for create / update / upsert ----------------
@@ -107,7 +134,7 @@ export class FireberryLite implements INodeType {
 				noDataExpression: true,
 				options: [
 					{ name: 'לבחור שדות כאן', value: 'manual', description: 'בוחרים שדות מרשימה וממלאים ערכים' },
-					{ name: 'כל השדות מהקלט, כמו שהם', value: 'json', description: 'שמות השדות בקלט חייבים להיות השמות של פייערבערי (למשל accountname). בלי שום קריאה לבדיקת שדות.' },
+					{ name: 'כל השדות מהקלט, כמו שהם', value: 'json', description: 'שמות השדות בקלט חייבים להיות השמות של פייערבערי (למשל accountname). בלי שום קריאה לבדיקת שדות. שדות שפייערבערי ממלאים לבד מושמטים. מתאים גם לחשבוניות ולקבלות, עם השורות שלהן (Items).' },
 				],
 				default: 'manual',
 				displayOptions: { show: { operation: WRITE_OPS } },
@@ -116,7 +143,7 @@ export class FireberryLite implements INodeType {
 				displayName: 'שדה לזיהוי',
 				name: 'matchField',
 				type: 'options',
-				typeOptions: { loadOptionsMethod: 'getFieldOptions', loadOptionsDependsOn: ['objectType'] },
+				typeOptions: { loadOptionsMethod: 'getWritableFieldOptions', loadOptionsDependsOn: ['objectType'] },
 				default: '',
 				required: true,
 				description: 'לפי השדה הזה בודקים אם הרשומה כבר קיימת (למשל טלפון או מייל). הערך נלקח מהנתונים שנשלחים. בחירה מתוך הרשימה, או ביטוי (expression).',
@@ -139,9 +166,9 @@ export class FireberryLite implements INodeType {
 								displayName: 'שם השדה',
 								name: 'field',
 								type: 'options',
-								typeOptions: { loadOptionsMethod: 'getFieldOptions', loadOptionsDependsOn: ['objectType'] },
+								typeOptions: { loadOptionsMethod: 'getWritableFieldOptions', loadOptionsDependsOn: ['objectType'] },
 								default: '',
-								description: 'רשימת השדות נטענת בקריאה אחת לכל סוג רשומה, ונשמרת בזיכרון. בחירה מתוך הרשימה, או ביטוי (expression).',
+								description: 'מופיעים רק שדות שאפשר לכתוב אליהם. שדות מחושבים ושדות שפייערבערי ממלאים לבד לא מופיעים. הרשימה נטענת בקריאה אחת לכל סוג רשומה, ונשמרת בזיכרון. בחירה מתוך הרשימה, או ביטוי (expression).',
 							},
 							{
 								displayName: 'ערך',
@@ -310,6 +337,11 @@ export class FireberryLite implements INodeType {
 				return fieldsToOptions(await getFields.call(this, objectType));
 			},
 
+			async getWritableFieldOptions(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
+				const objectType = String(this.getCurrentNodeParameter('objectType') ?? '');
+				return fieldsToOptions(await getFields.call(this, objectType), true);
+			},
+
 			async getPicklistOptions(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
 				const objectType = String(this.getCurrentNodeParameter('objectType') ?? '');
 				const { name, kind } = splitFieldKey(String(this.getCurrentNodeParameter('&field') ?? ''));
@@ -339,7 +371,20 @@ export class FireberryLite implements INodeType {
 					throw new NodeOperationError(this.getNode(), 'לא נבחר סוג רשומה', { itemIndex: i });
 				}
 				const job: Job = { index: i, objectType };
-				if (['update', 'get', 'delete'].includes(operation)) {
+				// Stop before spending a call on something Fireberry does not allow.
+				const actions: Array<'create' | 'update' | 'delete'> =
+					operation === 'upsert'
+						? ['create', 'update']
+						: operation === 'createNote' || operation === 'uploadFile'
+							? []
+							: (['create', 'update', 'delete'].filter((a) => a === operation) as Array<
+									'create' | 'update' | 'delete'
+								>);
+				for (const action of actions) {
+					const reason = notAllowedReason(objectType, action);
+					if (reason) throw new NodeOperationError(this.getNode(), reason, { itemIndex: i });
+				}
+				if (['update', 'get', 'delete', 'createNote', 'uploadFile'].includes(operation)) {
 					job.id = String(this.getNodeParameter('recordId', i) ?? '').trim();
 					if (!job.id) {
 						throw new NodeOperationError(this.getNode(), 'חסר מזהה רשומה', { itemIndex: i });
@@ -395,6 +440,56 @@ export class FireberryLite implements INodeType {
 						fail(job.index, error as Error);
 					}
 				}
+			} else if (operation === 'createNote') {
+				for (const job of group) {
+					try {
+						const response = await fireberryRequest.call(
+							this,
+							'POST',
+							'/api/record/note',
+							{
+								notetext: this.getNodeParameter('noteText', job.index) as string,
+								objectid: job.id,
+								objecttypecode: Number(objectType),
+							},
+							counter,
+						);
+						results.set(job.index, [
+							{ json: extractRecord(response), pairedItem: { item: job.index } },
+						]);
+					} catch (error) {
+						fail(job.index, error as Error);
+					}
+				}
+			} else if (operation === 'uploadFile') {
+				for (const job of group) {
+					try {
+						const field = this.getNodeParameter('binaryPropertyName', job.index) as string;
+						const meta = this.helpers.assertBinaryData(job.index, field);
+						const buffer = await this.helpers.getBinaryDataBuffer(job.index, field);
+						const form = new FormData();
+						form.append(
+							'file',
+							new Blob([new Uint8Array(buffer)], { type: meta.mimeType }),
+							meta.fileName ?? 'file',
+						);
+						const response = await fireberryRequest.call(
+							this,
+							'POST',
+							`/api/v2/record/${objectType}/${encodeURIComponent(job.id as string)}/files`,
+							form,
+							counter,
+						);
+						results.set(job.index, [
+							{
+								json: { ...response, fileName: meta.fileName, recordId: job.id },
+								pairedItem: { item: job.index },
+							},
+						]);
+					} catch (error) {
+						fail(job.index, error as Error);
+					}
+				}
 			} else if (operation === 'search') {
 				for (const job of group) {
 					try {
@@ -425,13 +520,13 @@ export class FireberryLite implements INodeType {
 
 function buildBody(ctx: IExecuteFunctions, i: number, input: IDataObject): IDataObject {
 	const mode = ctx.getNodeParameter('dataMode', i, 'manual') as string;
-	if (mode === 'json') return { ...input };
+	if (mode === 'json') return cleanBody(input);
 
 	const rows = (ctx.getNodeParameter('fieldsUi.field', i, []) as IDataObject[]) ?? [];
 	const body: IDataObject = {};
 	for (const row of rows) {
 		const { name, kind } = splitFieldKey(String(row.field ?? ''));
-		if (!name) continue;
+		if (!name || kind === 'computed') continue;
 		const raw = kind === 'picklist' ? (row.picklistValue ?? row.value) : row.value;
 		if (raw === undefined || raw === null || raw === '') continue;
 		body[name] = convertValue(kind, raw) as IDataObject[string];

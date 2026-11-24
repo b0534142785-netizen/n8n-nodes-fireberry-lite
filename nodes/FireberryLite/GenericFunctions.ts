@@ -115,7 +115,7 @@ export async function fireberryRequest(
 	this: Ctx,
 	method: IHttpRequestMethods,
 	path: string,
-	body?: IDataObject | IDataObject[],
+	body?: IDataObject | IDataObject[] | FormData,
 	counter?: CallCounter,
 ): Promise<IDataObject> {
 	const account = await getAccount(this);
@@ -125,7 +125,8 @@ export async function fireberryRequest(
 		method,
 		url: `${account.baseUrl}${path}`,
 		json: true,
-		headers: { 'Content-Type': 'application/json' },
+		// A file goes as a form, and the form sets its own content type.
+		headers: body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
 	};
 	if (body !== undefined) options.body = body;
 
@@ -166,14 +167,24 @@ export async function fireberryRequest(
 						'בחשבון חינמי מותרות 500 קריאות ביום ו-100 בדקה. המכסה היומית מתאפסת בחצות לפי שעון עולמי (UTC).',
 				});
 			}
+			const known = STATUS_TEXT[status ?? 0];
 			throw new NodeApiError(this.getNode(), error as JsonObject, {
-				message: `פייערבערי החזירו שגיאה: ${errorText(error) || 'בלי פירוט'}`,
-				description: status ? `קוד: ${status}` : undefined,
+				message: `פייערבערי החזירו שגיאה: ${errorText(error) || known || 'בלי פירוט'}`,
+				description: [status ? `קוד: ${status}` : '', known ?? ''].filter(Boolean).join('. '),
 			});
 		}
 	}
 	throw new NodeOperationError(this.getNode(), 'לא הצלחנו לקבל תשובה מפייערבערי');
 }
+
+const STATUS_TEXT: Record<number, string> = {
+	401: 'מפתח הגישה לא נכון',
+	402: 'התוכנית שלכם בפייערבערי לא כוללת את סוג הרשומה או את הפעולה הזאת',
+	403: 'למשתמש של המפתח אין הרשאה לפעולה הזאת',
+	404: 'לא נמצא. אולי המזהה או מספר האובייקט לא נכונים',
+	408: 'פייערבערי לא ענו תוך 30 שניות',
+	500: 'תקלה אצל פייערבערי',
+};
 
 async function cached<T>(ctx: Ctx, name: string, load: () => Promise<T>): Promise<T> {
 	const account = await getAccount(ctx);
@@ -226,7 +237,9 @@ const FIELD_TYPES: Record<string, FieldKind> = {
 	'80108f9d-1e75-40fa-9fa9-02be4ddc1da1': 'text', // text area
 	'83bf530c-e04c-462b-9ffc-a46f750fc072': 'date',
 	'a8fcdf65-91bc-46fd-82f6-1234758345a1': 'lookup',
+	'ed2ad39d-32fc-4585-8f5b-2e93463f050a': 'html',
 };
+// Any other type id (formula, summary) is computed by Fireberry and cannot be written.
 
 const KIND_LABEL: Record<FieldKind, string> = {
 	text: 'טקסט',
@@ -235,15 +248,37 @@ const KIND_LABEL: Record<FieldKind, string> = {
 	date: 'תאריך',
 	datetime: 'תאריך ושעה',
 	lookup: 'קישור לרשומה (מזהה)',
+	html: 'טקסט מעוצב (HTML)',
+	computed: 'מחושב (קריאה בלבד)',
 };
 
-export type FieldKind = 'text' | 'number' | 'picklist' | 'date' | 'datetime' | 'lookup';
+export type FieldKind =
+	| 'text'
+	| 'number'
+	| 'picklist'
+	| 'date'
+	| 'datetime'
+	| 'lookup'
+	| 'html'
+	| 'computed';
+
+/** Fields Fireberry fills by itself. They are never sent when writing. */
+export const SYSTEM_FIELDS = new Set([
+	'createdon',
+	'createdby',
+	'modifiedon',
+	'modifiedby',
+	'deletedon',
+	'deletedby',
+]);
 
 export interface FieldInfo {
 	name: string;
 	label: string;
 	kind: FieldKind;
 	linkedObject?: string;
+	/** Filled by Fireberry: the record id, creation and change details, computed fields. */
+	readOnly: boolean;
 }
 
 function unwrapData(response: IDataObject): unknown {
@@ -286,21 +321,30 @@ export async function getFields(this: Ctx, objectType: string): Promise<FieldInf
 		return (list as IDataObject[])
 			.map((f) => {
 				const name = String(f.fieldName ?? f.name ?? '');
+				const kind = FIELD_TYPES[String(f.systemFieldTypeId)] ?? 'computed';
+				const primaryKey = `${String(f.systemName ?? '').toLowerCase()}id`;
 				return {
 					name,
 					label: String(f.label ?? f.displayName ?? name),
-					kind: FIELD_TYPES[String(f.systemFieldTypeId)] ?? 'text',
+					kind,
 					linkedObject: f.fieldObjectType ? String(f.fieldObjectType) : undefined,
+					readOnly:
+						kind === 'computed' ||
+						SYSTEM_FIELDS.has(name.toLowerCase()) ||
+						name.toLowerCase() === primaryKey,
 				} as FieldInfo;
 			})
-			.filter((f) => f.name && !f.name.startsWith('_') && !/deleted/i.test(f.name))
+			.filter((f) => f.name && !f.name.startsWith('_'))
 			.sort((a, b) => a.label.localeCompare(b.label, 'he'));
 	});
 }
 
 /** Field list for a dropdown. The value carries the kind: "name|kind". */
-export function fieldsToOptions(fields: FieldInfo[]): INodePropertyOptions[] {
-	return fields.map((f) => ({
+export function fieldsToOptions(
+	fields: FieldInfo[],
+	writableOnly = false,
+): INodePropertyOptions[] {
+	return fields.filter((f) => !writableOnly || !f.readOnly).map((f) => ({
 		name: f.label,
 		value: `${f.name}|${f.kind}`,
 		description: `${KIND_LABEL[f.kind]} · ${f.name}${f.linkedObject ? ` · אובייקט ${f.linkedObject}` : ''}`,
@@ -342,7 +386,55 @@ export function convertValue(kind: FieldKind, value: unknown): unknown {
 	if ((kind === 'number' || kind === 'picklist') && /^-?\d+(\.\d+)?$/.test(text)) {
 		return Number(text);
 	}
+	// A date field takes only the day, even when n8n gives a full date and time.
+	if (kind === 'date' && /^\d{4}-\d{2}-\d{2}T/.test(text)) return text.slice(0, 10);
 	return text;
+}
+
+/**
+ * Cleans a record that comes as is from the input (for example a record from a search):
+ * drops what Fireberry fills by itself, and the "name" copies Fireberry adds next to
+ * links and pick lists.
+ */
+export function cleanBody(input: IDataObject): IDataObject {
+	const body: IDataObject = {};
+	for (const [key, value] of Object.entries(input)) {
+		if (key.startsWith('_') || SYSTEM_FIELDS.has(key.toLowerCase())) continue;
+		const base = key.replace(/name$/i, '');
+		if (base !== key && base in input) {
+			const v = input[base];
+			const isCode =
+				typeof v === 'number' || (typeof v === 'string' && (GUID.test(v) || /^\d+$/.test(v)));
+			if (isCode) continue;
+		}
+		body[key] = value;
+	}
+	return body;
+}
+
+/** What Fireberry does not allow per record type, so the node stops before spending a call. */
+const NOT_ALLOWED: Record<string, { create?: true; update?: true; delete?: true }> = {
+	'9': { create: true, delete: true }, // users
+	'13': { delete: true }, // orders
+	'78': { create: true, update: true, delete: true }, // transactions
+	'81': { delete: true }, // invoices
+	'82': { delete: true }, // draft invoices
+	'83': { delete: true }, // receipts
+	'84': { delete: true }, // invoice receipts
+	'85': { delete: true }, // credit invoices
+	'86': { delete: true }, // delivery invoices
+	'90': { create: true, update: true, delete: true }, // transaction items
+};
+
+const ACTION_NAME = { create: 'ליצור', update: 'לעדכן', delete: 'למחוק' };
+
+/** A Hebrew reason when Fireberry does not allow this action on this record type. */
+export function notAllowedReason(
+	objectType: string,
+	action: 'create' | 'update' | 'delete',
+): string | undefined {
+	if (!NOT_ALLOWED[objectType]?.[action]) return undefined;
+	return `פייערבערי לא מאפשרים ${ACTION_NAME[action]} רשומות מהסוג הזה (אובייקט ${objectType}) דרך ה-API.`;
 }
 
 /** Finds the list of records inside an answer, whatever its shape. */
