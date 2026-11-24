@@ -482,7 +482,12 @@ export class FireberryLite implements INodeType {
 						);
 						results.set(job.index, [
 							{
-								json: { ...response, fileName: meta.fileName, recordId: job.id },
+								// Fireberry answers a file upload with a bare "true".
+								json: {
+									success: (response as unknown) === true || response?.success === true,
+									fileName: meta.fileName,
+									recordId: job.id,
+								},
 								pairedItem: { item: job.index },
 							},
 						]);
