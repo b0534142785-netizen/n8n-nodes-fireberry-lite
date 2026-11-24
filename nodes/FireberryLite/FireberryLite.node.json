@@ -1,0 +1,10 @@
+{
+	"node": "n8n-nodes-fireberry-lite.fireberryLite",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Sales"],
+	"resources": {
+		"credentialDocumentation": [{ "url": "https://developers.fireberry.com/docs/getting-started" }],
+		"primaryDocumentation": [{ "url": "https://developers.fireberry.com/docs/queries-v3" }]
+	}
+}
