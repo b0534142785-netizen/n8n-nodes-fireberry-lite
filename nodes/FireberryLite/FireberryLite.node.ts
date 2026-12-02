@@ -25,6 +25,8 @@ import {
 	getFields,
 	getObjects,
 	getPicklistValues,
+	LINKED_RECORD_FIELD,
+	LINKED_TYPE_FIELD,
 	isBatchUnavailable,
 	markNoBatch,
 	recordId,
@@ -177,6 +179,15 @@ export class FireberryLite implements INodeType {
 								default: '',
 								description: 'בשדה קישור כותבים את המזהה של הרשומה המקושרת. תאריך: 2026-01-31. שדה ריק לא נשלח.',
 								displayOptions: { hide: { field: [{ _cnd: { endsWith: '|picklist' } }] } },
+							},
+							{
+								displayName: 'משויך ל - סוג הרשומה',
+								name: 'linkedObjectType',
+								type: 'options',
+								typeOptions: { loadOptionsMethod: 'getObjects' },
+								default: '',
+								description: 'כמו בפייערבערי: בוחרים לאיזה סוג רשומה הפגישה או המשימה משויכת (למשל לקוח), ובשדה "ערך" כותבים את המזהה שלה. הנוד שולח לבד גם את סוג הרשומה. בחירה מתוך הרשימה, או ביטוי (expression).',
+								displayOptions: { show: { field: [LINKED_RECORD_FIELD] } },
 							},
 							{
 								displayName: 'בחירה',
@@ -529,12 +540,23 @@ function buildBody(ctx: IExecuteFunctions, i: number, input: IDataObject): IData
 
 	const rows = (ctx.getNodeParameter('fieldsUi.field', i, []) as IDataObject[]) ?? [];
 	const body: IDataObject = {};
+	const linkedTypes: unknown[] = [];
 	for (const row of rows) {
 		const { name, kind } = splitFieldKey(String(row.field ?? ''));
 		if (!name || kind === 'computed') continue;
 		const raw = kind === 'picklist' ? (row.picklistValue ?? row.value) : row.value;
 		if (raw === undefined || raw === null || raw === '') continue;
 		body[name] = convertValue(kind, raw) as IDataObject[string];
+		// "משויך ל" is one field in Fireberry's screen, but two in the API: the record id and
+		// its type. When the type was chosen here, send it too (as Fireberry's screen does).
+		const linkedType = row.linkedObjectType;
+		if (`${name}|${kind}` === LINKED_RECORD_FIELD && linkedType !== undefined && linkedType !== null && linkedType !== '') {
+			linkedTypes.push(convertValue('picklist', String(linkedType)));
+		}
+	}
+	// A type set in its own row (older workflows) always wins.
+	if (linkedTypes.length > 0 && body[LINKED_TYPE_FIELD] === undefined) {
+		body[LINKED_TYPE_FIELD] = linkedTypes[0] as IDataObject[string];
 	}
 	return body;
 }

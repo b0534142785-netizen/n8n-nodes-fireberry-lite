@@ -262,6 +262,13 @@ export type FieldKind =
 	| 'html'
 	| 'computed';
 
+/**
+ * "משויך ל" in meetings, tasks and other activities. Fireberry's screen shows it as one field,
+ * but the API keeps it in two: the linked record id (objectid) and its type (objecttypecode).
+ */
+export const LINKED_RECORD_FIELD = 'objectid|lookup';
+export const LINKED_TYPE_FIELD = 'objecttypecode';
+
 /** Fields Fireberry fills by itself. They are never sent when writing. */
 export const SYSTEM_FIELDS = new Set([
 	'createdon',
@@ -345,7 +352,13 @@ export function fieldsToOptions(
 	writableOnly = false,
 ): INodePropertyOptions[] {
 	return fields.filter((f) => !writableOnly || !f.readOnly).map((f) => ({
-		name: f.label,
+		// Only the label changes, so workflows that already use these fields keep working.
+		name:
+			f.name === LINKED_TYPE_FIELD
+				? `${f.label} (של "משויך ל")`
+				: `${f.name}|${f.kind}` === LINKED_RECORD_FIELD
+					? `${f.label} (בוחרים סוג רשומה ומזהה)`
+					: f.label,
 		value: `${f.name}|${f.kind}`,
 		description: `${KIND_LABEL[f.kind]} · ${f.name}${f.linkedObject ? ` · אובייקט ${f.linkedObject}` : ''}`,
 	}));

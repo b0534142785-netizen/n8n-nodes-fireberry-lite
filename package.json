@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-fireberry-lite",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "נוד חסכוני לפייערבערי: מעט קריאות, מתאים גם לחשבון החינמי",
 	"license": "MIT",
 	"homepage": "https://github.com/b0534142785-netizen/n8n-nodes-fireberry-lite",

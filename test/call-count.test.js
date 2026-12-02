@@ -55,7 +55,7 @@ function fakeFireberry(_cred, options) {
 		if (!(options.body instanceof FormData) || !options.body.get('file')) throw new Error('הקובץ לא נשלח כטופס');
 		return { success: true };
 	}
-	if (options.method === 'POST' && path === '/api/record/1') return { success: true, data: { Record: { accountid: 'x', ...options.body } } };
+	if (options.method === 'POST' && /^\/api\/record\/\d+$/.test(path)) return { success: true, data: { Record: { accountid: 'x', ...options.body } } };
 	if (options.method === 'PUT') return { success: true, data: { Record: options.body } };
 	throw new Error(`לא צפוי: ${path}`);
 }
@@ -170,6 +170,27 @@ async function scenario(title, fn, expected) {
 
 	await scenario('העלאת קובץ לרשומה', () =>
 		node.execute.call(withBinary(makeContext({ operation: 'uploadFile', objectType: '1', recordId: 'abc', binaryPropertyName: 'data' }, items(1, () => ({}))))), 1);
+
+	const meeting = (rows) =>
+		node.execute.call(makeContext({ operation: 'create', objectType: '6', dataMode: 'manual', fieldsUi: { field: rows } }, items(1, () => ({}))));
+	const linked = { field: 'objectid|lookup', value: 'd31746ed-a6b4-4339-b228-dae1139529ba' };
+
+	await scenario('משויך ל: בוחרים סוג רשומה, והנוד שולח גם את הסוג', async () => {
+		const [out] = await meeting([{ field: 'subject|text', value: 'פגישה' }, { ...linked, linkedObjectType: '1' }]);
+		assert.strictEqual(out[0].json.objectid, linked.value);
+		assert.strictEqual(out[0].json.objecttypecode, 1);
+	}, 1);
+
+	await scenario('משויך ל בוורקפלואו קיים, בלי סוג: נשלח בדיוק כמו קודם', async () => {
+		const [out] = await meeting([{ field: 'subject|text', value: 'פגישה' }, linked]);
+		assert.strictEqual(out[0].json.objectid, linked.value);
+		assert.ok(!('objecttypecode' in out[0].json));
+	}, 1);
+
+	await scenario('סוג רשומה בשורה נפרדת (וורקפלואו קיים) קובע, גם אם נבחר סוג אחר', async () => {
+		const [out] = await meeting([{ ...linked, linkedObjectType: '1' }, { field: 'objecttypecode|picklist', picklistValue: '2' }]);
+		assert.strictEqual(out[0].json.objecttypecode, 2);
+	}, 1);
 
 	console.log('\nכל הבדיקות עברו');
 })().catch((e) => {
